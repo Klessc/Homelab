@@ -1,0 +1,508 @@
+version: "3.8"
+
+# ==================================
+# NETWORKS
+# ==================================
+networks:
+  proxy:
+    name: proxy
+    driver: bridge
+    # WHY: Custom network allows containers to communicate by name
+    # BENEFITS:
+    # - Isolated from other Docker containers on your system
+    # - Containers can reference each other by service name (e.g., "http://sonarr:8989")
+    # - Better security than default bridge network
+    # - Easy to add reverse proxy later (Nginx Proxy Manager, Traefik, etc.)
+
+# ==================================
+# TRASH GUIDES COMPLIANT SETUP
+# ==================================
+
+services:
+  # ==================================
+  # PLEX MEDIA SERVER
+  # ==================================
+  plex:
+    image: lscr.io/linuxserver/plex:latest
+    container_name: plex
+    network_mode: host  # NOTE: Plex uses host mode for discovery, can't use custom network
+    environment:
+      - PUID=1000  # CHANGE THIS: Run 'id -u' on your system
+      - PGID=1000  # CHANGE THIS: Run 'id -g' on your system
+      - TZ=America/New_York  # CHANGE THIS: Your timezone
+      - VERSION=docker
+      - PLEX_CLAIM=  # OPTIONAL: Get from https://plex.tv/claim
+    volumes:
+      - ./plex/config:/config
+      - /path/to/data:/data  # CHANGE THIS: Your unified data directory
+    restart: unless-stopped
+    # NOTE: Plex requires network_mode: host for local network discovery
+    # It cannot be on the custom network, but other services can still access it via host IP
+
+  # ==================================
+  # SONARR - TV Show Management
+  # ==================================
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    networks:
+      - proxy
+    environment:
+      - PUID=1000  # CHANGE THIS: Match with Plex
+      - PGID=1000  # CHANGE THIS: Match with Plex
+      - TZ=America/New_York  # CHANGE THIS: Match with Plex
+    volumes:
+      - ./sonarr/config:/config
+      - /path/to/data:/data  # CHANGE THIS: Same path as Plex
+    ports:
+      - 8989:8989
+    restart: unless-stopped
+
+  # ==================================
+  # RADARR - Movie Management
+  # ==================================
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    networks:
+      - proxy
+    environment:
+      - PUID=1000  # CHANGE THIS: Match with others
+      - PGID=1000  # CHANGE THIS: Match with others
+      - TZ=America/New_York  # CHANGE THIS: Match with others
+    volumes:
+      - ./radarr/config:/config
+      - /path/to/data:/data  # CHANGE THIS: Same path as others
+    ports:
+      - 7878:7878
+    restart: unless-stopped
+
+  # ==================================
+  # PROWLARR - Indexer Manager
+  # ==================================
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    networks:
+      - proxy
+    environment:
+      - PUID=1000  # CHANGE THIS: Match with others
+      - PGID=1000  # CHANGE THIS: Match with others
+      - TZ=America/New_York  # CHANGE THIS: Match with others
+    volumes:
+      - ./prowlarr/config:/config
+    ports:
+      - 9696:9696
+    restart: unless-stopped
+
+  # ==================================
+  # SABNZBD - Usenet Downloader
+  # ==================================
+  sabnzbd:
+    image: lscr.io/linuxserver/sabnzbd:latest
+    container_name: sabnzbd
+    networks:
+      - proxy
+    environment:
+      - PUID=1000  # CHANGE THIS: Match with others
+      - PGID=1000  # CHANGE THIS: Match with others
+      - TZ=America/New_York  # CHANGE THIS: Match with others
+    volumes:
+      - ./sabnzbd/config:/config
+      - /path/to/data:/data  # CHANGE THIS: Same path as others
+    ports:
+      - 8080:8080
+    restart: unless-stopped
+
+  # ==================================
+  # GLUETUN - VPN Client
+  # ==================================
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: gluetun
+    networks:
+      - proxy
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - 8082:8082  # qBittorrent WebUI
+      - 6881:6881  # qBittorrent incoming
+      - 6881:6881/udp
+    environment:
+      # VPN CONFIGURATION - CHANGE ALL OF THESE
+      - VPN_SERVICE_PROVIDER=  # Examples: nordvpn, pia, mullvad, expressvpn
+      - VPN_TYPE=openvpn  # or wireguard
+      - OPENVPN_USER=  # Your VPN username
+      - OPENVPN_PASSWORD=  # Your VPN password
+      - SERVER_REGIONS=  # Example: US East, Netherlands
+      
+      # FIREWALL - CHANGE THIS to your local network subnet
+      - FIREWALL_OUTBOUND_SUBNETS=192.168.1.0/24  # Usually 192.168.x.0/24 or 10.0.0.0/8
+      - TZ=America/New_York  # CHANGE THIS: Match with others
+    volumes:
+      - ./gluetun:/gluetun
+    restart: unless-stopped
+
+  # ==================================
+  # QBITTORRENT - Torrent Client (via VPN)
+  # ==================================
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    network_mode: "service:gluetun"  # Routes through VPN - uses gluetun's network
+    environment:
+      - PUID=1000  # CHANGE THIS: Match with others
+      - PGID=1000  # CHANGE THIS: Match with others
+      - TZ=America/New_York  # CHANGE THIS: Match with others
+      - WEBUI_PORT=8082
+    volumes:
+      - ./qbittorrent/config:/config
+      - /path/to/data:/data  # CHANGE THIS: Same path as others
+    depends_on:
+      - gluetun
+    restart: unless-stopped
+    # NOTE: qBittorrent shares network with gluetun, so it's accessible via gluetun on the proxy network
+
+  # ==================================
+  # OVERSEERR - Request Management
+  # ==================================
+  overseerr:
+    image: lscr.io/linuxserver/overseerr:latest
+    container_name: overseerr
+    networks:
+      - proxy
+    environment:
+      - PUID=1000  # CHANGE THIS: Match with others
+      - PGID=1000  # CHANGE THIS: Match with others
+      - TZ=America/New_York  # CHANGE THIS: Match with others
+    volumes:
+      - ./overseerr/config:/config
+    ports:
+      - 5055:5055
+    restart: unless-stopped
+
+  # ==================================
+  # BAZARR - Subtitle Management
+  # ==================================
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    networks:
+      - proxy
+    environment:
+      - PUID=1000  # CHANGE THIS: Match with others
+      - PGID=1000  # CHANGE THIS: Match with others
+      - TZ=America/New_York  # CHANGE THIS: Match with others
+    volumes:
+      - ./bazarr/config:/config
+      - /path/to/data:/data  # CHANGE THIS: Same path as others
+    ports:
+      - 6767:6767
+    restart: unless-stopped
+
+  # ==================================
+  # FLARESOLVERR - Cloudflare Bypass
+  # ==================================
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    networks:
+      - proxy
+    environment:
+      - LOG_LEVEL=info
+      - TZ=America/New_York  # CHANGE THIS: Match with others
+    ports:
+      - 8191:8191
+    restart: unless-stopped
+
+  # ==================================
+  # WATCHTOWER - Automatic Docker Updates
+  # ==================================
+  # WHY: Automatically updates your Docker containers to latest versions
+  # WHAT IT DOES:
+  # - Checks for new image versions on a schedule
+  # - Pulls new images automatically
+  # - Recreates containers with new images
+  # - Keeps your stack up-to-date with security patches and features
+  # - Sends notifications when updates occur (optional)
+  # 
+  # SAFETY:
+  # - Only updates containers you specify (or all if you want)
+  # - Uses same volumes/configs, so settings persist
+  # - Can be configured to only notify instead of auto-update
+  # 
+  # CONFIGURATION OPTIONS:
+  # - Update schedule (default: checks daily at midnight)
+  # - Can exclude specific containers
+  # - Can require manual approval
+  # - Can send notifications to Discord, Slack, Email, etc.
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: watchtower
+    networks:
+      - proxy
+    environment:
+      - TZ=America/New_York  # CHANGE THIS: Match with others
+      
+      # SCHEDULE: When to check for updates (cron format)
+      # Default: "0 0 4 * * *" = 4 AM daily
+      # Examples:
+      # - "0 0 4 * * 0" = 4 AM every Sunday only
+      # - "0 0 2 * * *" = 2 AM daily
+      - WATCHTOWER_SCHEDULE=0 0 4 * * *  # CHANGE THIS: Your preferred update time
+      
+      # CLEANUP: Remove old images after updating (saves disk space)
+      - WATCHTOWER_CLEANUP=true
+      
+      # NOTIFICATIONS: Get notified when updates happen
+      # Uncomment and configure ONE of these:
+      
+      # EMAIL NOTIFICATIONS:
+      # - WATCHTOWER_NOTIFICATION_EMAIL_FROM=watchtower@example.com
+      # - WATCHTOWER_NOTIFICATION_EMAIL_TO=you@example.com
+      # - WATCHTOWER_NOTIFICATION_EMAIL_SERVER=smtp.gmail.com
+      # - WATCHTOWER_NOTIFICATION_EMAIL_SERVER_PORT=587
+      # - WATCHTOWER_NOTIFICATION_EMAIL_SERVER_USER=your-email@gmail.com
+      # - WATCHTOWER_NOTIFICATION_EMAIL_SERVER_PASSWORD=your-app-password
+      
+      # DISCORD NOTIFICATIONS:
+      # - WATCHTOWER_NOTIFICATIONS=shoutrrr
+      # - WATCHTOWER_NOTIFICATION_URL=discord://token@webhookid
+      
+      # SLACK NOTIFICATIONS:
+      # - WATCHTOWER_NOTIFICATIONS=shoutrrr
+      # - WATCHTOWER_NOTIFICATION_URL=slack://token@channel
+      
+      # MONITOR ONLY MODE (don't auto-update, just notify):
+      # - WATCHTOWER_MONITOR_ONLY=true
+      
+      # Include stopped containers in monitoring:
+      # - WATCHTOWER_INCLUDE_STOPPED=true
+      
+      # Run once and exit (useful for manual updates):
+      # - WATCHTOWER_RUN_ONCE=true
+      
+      # LABEL-BASED UPDATES (recommended for selective updating)
+      # Uncomment this to only update containers with label "com.centurylinklabs.watchtower.enable=true"
+      # - WATCHTOWER_LABEL_ENABLE=true
+      
+    volumes:
+      # Mount Docker socket so Watchtower can manage containers
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+    # NOTE: To exclude specific containers from auto-update, add this label to them:
+    # labels:
+    #   - "com.centurylinklabs.watchtower.enable=false"
+
+  # ==================================
+  # DUPLICATI - Backup Solution
+  # ==================================
+  # WHY: Automated encrypted backups of your configuration files
+  # WHAT IT DOES:
+  # - Backs up container configs (NOT media - too large!)
+  # - Encrypted, compressed, incremental backups
+  # - Supports multiple backup destinations:
+  #   * Local storage (external HDD, NAS)
+  #   * Cloud storage (Google Drive, Dropbox, OneDrive, S3, etc.)
+  #   * SFTP/FTP servers
+  # - Schedule automatic backups (daily, weekly, etc.)
+  # - Restore individual files or entire configs
+  # - Web-based UI for easy management
+  # 
+  # WHAT IT BACKS UP:
+  # - All container configs (Plex DB, Sonarr/Radarr settings, etc.)
+  # - Docker compose file
+  # - Any custom scripts or configs
+  # 
+  # WHAT IT DOESN'T BACK UP:
+  # - Media files (too large, use different solution)
+  # - Download files (temporary, no need to backup)
+  # 
+  # WHY NOT MEDIA:
+  # - Media is easily replaceable (re-download)
+  # - Would require massive backup storage
+  # - Configs are irreplaceable and small (a few GB max)
+  duplicati:
+    image: lscr.io/linuxserver/duplicati:latest
+    container_name: duplicati
+    networks:
+      - proxy
+    environment:
+      - PUID=1000  # CHANGE THIS: Match with others
+      - PGID=1000  # CHANGE THIS: Match with others
+      - TZ=America/New_York  # CHANGE THIS: Match with others
+    volumes:
+      - ./duplicati/config:/config
+      
+      # SOURCE: What to backup (all container configs)
+      # This mounts your entire config directory as read-only for safety
+      - ./:/source:ro  # CHANGE THIS: Path to folder containing all container configs
+      
+      # DESTINATION: Where to store backups
+      # Option 1: Local backups (external drive, NAS)
+      - /path/to/backup/destination:/backups  # CHANGE THIS: Where to store backup files
+      
+      # Option 2: If backing up to cloud only, you can remove the above line
+      # and configure cloud storage in Duplicati web UI
+    ports:
+      - 8200:8200  # Duplicati web interface
+    restart: unless-stopped
+    # 
+    # SETUP STEPS (after starting):
+    # 1. Go to http://YOUR_IP:8200
+    # 2. Click "Add backup"
+    # 3. Choose encryption password (SAVE THIS SAFELY!)
+    # 4. Select destination (local or cloud)
+    # 5. Select source: /source (excludes /source/duplicati folder automatically)
+    # 6. Set schedule (recommend daily, keep 30 versions)
+    # 7. Advanced: Exclude patterns:
+    #    - */cache/*
+    #    - */logs/*
+    #    - */tmp/*
+    #    - */transcodes/*
+    # 8. Save and run first backup
+    #
+    # RESTORE PROCESS:
+    # 1. Go to Duplicati web UI
+    # 2. Click "Restore" 
+    # 3. Choose backup version
+    # 4. Select files to restore
+    # 5. Restore to original location or different path
+
+  # ==================================
+  # OPTIONAL: DOZZLE - Docker Log Viewer
+  # ==================================
+  # Uncomment this if you want a nice web UI to view container logs
+  # dozzle:
+  #   image: amir20/dozzle:latest
+  #   container_name: dozzle
+  #   networks:
+  #     - proxy
+  #   environment:
+  #     - DOZZLE_LEVEL=info
+  #     - DOZZLE_TAILSIZE=300
+  #     - DOZZLE_FILTER=status=running
+  #     - TZ=America/New_York
+  #   volumes:
+  #     - /var/run/docker.sock:/var/run/docker.sock:ro
+  #   ports:
+  #     - 8081:8080
+  #   restart: unless-stopped
+  #   # Access at: http://YOUR_IP:8081
+  #   # Shows real-time logs for all containers in a nice web UI
+
+  # ==================================
+  # OPTIONAL: PORTAINER - Docker Management UI
+  # ==================================
+  # Uncomment this if you want a GUI to manage Docker containers
+  # portainer:
+  #   image: portainer/portainer-ce:latest
+  #   container_name: portainer
+  #   networks:
+  #     - proxy
+  #   environment:
+  #     - TZ=America/New_York
+  #   volumes:
+  #     - /var/run/docker.sock:/var/run/docker.sock
+  #     - ./portainer/data:/data
+  #   ports:
+  #     - 9000:9000
+  #   restart: unless-stopped
+  #   # Access at: http://YOUR_IP:9000
+  #   # Full Docker management: start/stop containers, view logs, manage images, etc.
+
+# ==================================
+# VOLUMES (Optional named volumes)
+# ==================================
+# If you prefer named volumes instead of bind mounts, uncomment this
+# volumes:
+#   plex-config:
+#   sonarr-config:
+#   radarr-config:
+#   prowlarr-config:
+#   sabnzbd-config:
+#   qbittorrent-config:
+#   gluetun-config:
+#   overseerr-config:
+#   bazarr-config:
+#   duplicati-config:
+
+# ==================================
+# NOTES ON THE PROXY NETWORK
+# ==================================
+#
+# BENEFITS:
+# 1. Isolation: Containers only communicate through this network
+# 2. Name resolution: Use service names instead of IPs
+#    - Example: In Sonarr, use "http://radarr:7878" instead of "http://192.168.1.100:7878"
+# 3. Security: Containers not exposed to default Docker bridge
+# 4. Future-proof: Easy to add reverse proxy (Nginx Proxy Manager, Traefik)
+#
+# EXCEPTIONS:
+# - Plex uses host networking (required for discovery)
+# - qBittorrent shares gluetun's network (VPN protection)
+#
+# ADDING REVERSE PROXY LATER:
+# If you want to add Nginx Proxy Manager or Traefik:
+# 1. Add the reverse proxy container to the proxy network
+# 2. Configure SSL certificates
+# 3. Set up domain names pointing to services
+# 4. Access everything via: https://sonarr.yourdomain.com
+#
+# ==================================
+# BACKUP STRATEGY
+# ==================================
+#
+# AUTOMATED (Duplicati):
+# - Daily backups of all configs
+# - Keeps 30 versions (configurable)
+# - Encrypted and compressed
+# - Can restore any version
+#
+# MANUAL BACKUP COMMAND:
+# tar -czf backup-$(date +%Y%m%d).tar.gz \
+#   ./plex ./sonarr ./radarr ./prowlarr \
+#   ./sabnzbd ./qbittorrent ./gluetun \
+#   ./overseerr ./bazarr ./duplicati \
+#   docker-compose-enhanced.yml
+#
+# WHAT NOT TO BACKUP:
+# - /path/to/data/media/* (your movies/TV - too large)
+# - /path/to/data/torrents/* (temporary downloads)
+# - /path/to/data/usenet/* (temporary downloads)
+#
+# RESTORE PROCESS:
+# 1. Stop all containers: docker-compose down
+# 2. Restore configs from Duplicati or tar backup
+# 3. Start containers: docker-compose up -d
+# 4. Everything should work as before!
+#
+# ==================================
+# UPDATE STRATEGY
+# ==================================
+#
+# AUTOMATIC (Watchtower):
+# - Checks daily at 4 AM
+# - Downloads new images
+# - Recreates containers automatically
+# - Keeps same configs and data
+#
+# MANUAL UPDATES:
+# docker-compose pull
+# docker-compose up -d
+#
+# UPDATE SPECIFIC CONTAINER:
+# docker-compose pull sonarr
+# docker-compose up -d sonarr
+#
+# EXCLUDE CONTAINER FROM AUTO-UPDATE:
+# Add this label to the service:
+# labels:
+#   - "com.centurylinklabs.watchtower.enable=false"
+#
+# MONITOR-ONLY MODE:
+# Set in watchtower environment:
+# - WATCHTOWER_MONITOR_ONLY=true
+# (Will only notify, not update)
